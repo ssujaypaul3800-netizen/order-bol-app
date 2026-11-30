@@ -27,6 +27,7 @@ public class OrderService extends Service {
   static final String URL_ORDERS = "https://shiv-shakti-flower.hatchable.site/api/owner-orders";
   HandlerThread th; Handler h; TextToSpeech tts; PowerManager.WakeLock wl;
   boolean first = true;
+  volatile boolean hindi = false;
 
   @Override public IBinder onBind(Intent i) { return null; }
 
@@ -42,7 +43,14 @@ public class OrderService extends Service {
     PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
     wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orderbol:poll");
     wl.acquire();
-    tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("bn", "IN")); });
+    tts = new TextToSpeech(this, s -> {
+      if (s != TextToSpeech.SUCCESS) return;
+      int r = tts.setLanguage(new Locale("bn", "IN"));
+      if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+        tts.setLanguage(new Locale("hi", "IN"));
+        hindi = true;
+      }
+    });
     th = new HandlerThread("poll"); th.start(); h = new Handler(th.getLooper());
     h.post(this::poll);
   }
@@ -52,6 +60,11 @@ public class OrderService extends Service {
   Notification build(String ch, String title, String text) {
     Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, ch) : new Notification.Builder(this);
     return b.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(title).setContentText(text).build();
+  }
+
+  // Never speak phone numbers: drop any run of 5 or more digits.
+  static String noPhone(String s) {
+    return String.valueOf(s == null ? "" : s).replaceAll("[0-9০-৯+\\-\\s]{5,}", " ").trim();
   }
 
   void poll() {
@@ -74,8 +87,13 @@ public class OrderService extends Service {
           if (seen.contains(id)) continue;
           seen.add(id);
           if (fresh) continue;
-          String msg = "নতুন অর্ডার। " + o.optString("customer_name") + "। " + items(o.opt("items")) + " মোট " + o.optString("total") + " টাকা।";
-          getSystemService(NotificationManager.class).notify(id.hashCode(), build("ord", "নতুন অর্ডার", msg));
+          String name = noPhone(o.optString("customer_name"));
+          String total = o.optString("total");
+          String msg = hindi
+            ? "नया ऑर्डर आया है। " + name + "। " + items(o.opt("items"), true) + " कुल " + total + " रुपये।"
+            : "নতুন অর্ডার। " + name + "। " + items(o.opt("items"), false) + " মোট " + total + " টাকা।";
+          String note = "নতুন অর্ডার • " + name + " • ₹" + total;
+          getSystemService(NotificationManager.class).notify(id.hashCode(), build("ord", "নতুন অর্ডার", note));
           tts.speak(msg, TextToSpeech.QUEUE_ADD, null, id);
           tts.speak(msg, TextToSpeech.QUEUE_ADD, null, id + "b");
         }
@@ -87,15 +105,17 @@ public class OrderService extends Service {
     h.postDelayed(this::poll, 20000);
   }
 
-  String items(Object it) {
+  String items(Object it, boolean hi) {
     try {
       JSONArray a = it instanceof JSONArray ? (JSONArray) it : new JSONArray(String.valueOf(it));
       StringBuilder sb = new StringBuilder();
       for (int i = 0; i < a.length(); i++) {
         JSONObject x = a.getJSONObject(i);
-        String name = x.optString("name", x.optString("title"));
+        String full = x.optString("name", x.optString("title"));
+        String[] parts = full.split(" / ");
+        String name = hi ? (parts.length > 1 ? parts[1] : parts[0]) : parts[0];
         String q = x.optString("qty", x.optString("quantity", "1"));
-        sb.append(name).append(" ").append(q).append("টা। ");
+        sb.append(name).append(" ").append(q).append(hi ? " पीस। " : "টা। ");
       }
       return sb.toString();
     } catch (Exception e) { return ""; }
