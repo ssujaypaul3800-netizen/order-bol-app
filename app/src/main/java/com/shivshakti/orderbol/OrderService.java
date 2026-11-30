@@ -13,21 +13,24 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class OrderService extends Service {
   static final String URL_ORDERS = "https://shiv-shakti-flower.hatchable.site/api/owner-orders";
-  HandlerThread th; Handler h; TextToSpeech tts; PowerManager.WakeLock wl;
+  HandlerThread th; Handler h; TextToSpeech bn, hi; PowerManager.WakeLock wl;
   boolean first = true;
-  volatile boolean hindi = false;
+  final Map<String, String> next = new HashMap<>();
 
   @Override public IBinder onBind(Intent i) { return null; }
 
@@ -43,16 +46,25 @@ public class OrderService extends Service {
     PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
     wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orderbol:poll");
     wl.acquire();
-    tts = new TextToSpeech(this, s -> {
+    hi = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) hi.setLanguage(new Locale("hi", "IN")); });
+    bn = new TextToSpeech(this, s -> {
       if (s != TextToSpeech.SUCCESS) return;
-      int r = tts.setLanguage(new Locale("bn", "IN"));
-      if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-        tts.setLanguage(new Locale("hi", "IN"));
-        hindi = true;
-      }
+      bn.setLanguage(new Locale("bn", "IN"));
+      bn.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+        @Override public void onStart(String id) {}
+        @Override public void onError(String id) { done(id); }
+        @Override public void onDone(String id) { done(id); }
+      });
     });
     th = new HandlerThread("poll"); th.start(); h = new Handler(th.getLooper());
     h.post(this::poll);
+  }
+
+  // When a Bengali line finishes, speak its Hindi version.
+  void done(String id) {
+    String t;
+    synchronized (next) { t = next.remove(id); }
+    if (t != null && hi != null) hi.speak(t, TextToSpeech.QUEUE_ADD, null, id + "h");
   }
 
   @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
@@ -89,13 +101,12 @@ public class OrderService extends Service {
           if (fresh) continue;
           String name = noPhone(o.optString("customer_name"));
           String total = o.optString("total");
-          String msg = hindi
-            ? "नया ऑर्डर आया है। " + name + "। " + items(o.opt("items"), true) + " कुल " + total + " रुपये।"
-            : "নতুন অর্ডার। " + name + "। " + items(o.opt("items"), false) + " মোট " + total + " টাকা।";
-          String note = "নতুন অর্ডার • " + name + " • ₹" + total;
-          getSystemService(NotificationManager.class).notify(id.hashCode(), build("ord", "নতুন অর্ডার", note));
-          tts.speak(msg, TextToSpeech.QUEUE_ADD, null, id);
-          tts.speak(msg, TextToSpeech.QUEUE_ADD, null, id + "b");
+          String bnMsg = "নতুন অর্ডার। " + name + "। " + items(o.opt("items"), false) + " মোট " + total + " টাকা।";
+          String hiMsg = "नया ऑर्डर आया है। " + name + "। " + items(o.opt("items"), true) + " कुल " + total + " रुपये।";
+          getSystemService(NotificationManager.class).notify(id.hashCode(), build("ord", "নতুন অর্ডার", "নতুন অর্ডার • " + name + " • ₹" + total));
+          String u = id + "-" + System.currentTimeMillis();
+          synchronized (next) { next.put(u, hiMsg); }
+          bn.speak(bnMsg, TextToSpeech.QUEUE_ADD, null, u);
         }
         p.edit().putStringSet("seen", seen).apply();
         first = false;
@@ -105,7 +116,7 @@ public class OrderService extends Service {
     h.postDelayed(this::poll, 20000);
   }
 
-  String items(Object it, boolean hi) {
+  String items(Object it, boolean hiLang) {
     try {
       JSONArray a = it instanceof JSONArray ? (JSONArray) it : new JSONArray(String.valueOf(it));
       StringBuilder sb = new StringBuilder();
@@ -113,9 +124,9 @@ public class OrderService extends Service {
         JSONObject x = a.getJSONObject(i);
         String full = x.optString("name", x.optString("title"));
         String[] parts = full.split(" / ");
-        String name = hi ? (parts.length > 1 ? parts[1] : parts[0]) : parts[0];
+        String name = hiLang ? (parts.length > 1 ? parts[1] : parts[0]) : parts[0];
         String q = x.optString("qty", x.optString("quantity", "1"));
-        sb.append(name).append(" ").append(q).append(hi ? " पीस। " : "টা। ");
+        sb.append(name).append(" ").append(q).append(hiLang ? " पीस। " : "টা। ");
       }
       return sb.toString();
     } catch (Exception e) { return ""; }
@@ -124,7 +135,8 @@ public class OrderService extends Service {
   @Override public void onDestroy() {
     if (h != null) h.removeCallbacksAndMessages(null);
     if (th != null) th.quitSafely();
-    if (tts != null) tts.shutdown();
+    if (bn != null) bn.shutdown();
+    if (hi != null) hi.shutdown();
     if (wl != null && wl.isHeld()) wl.release();
     super.onDestroy();
   }
